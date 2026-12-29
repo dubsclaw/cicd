@@ -1,0 +1,15 @@
+# Weekly update pull requests for the pinned actions
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Skip versions published in the last week, which is when a hijacked release is usually caught
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+    groups:
+      actions:
+        patterns: ["*"]

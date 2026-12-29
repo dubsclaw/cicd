@@ -13,8 +13,8 @@ git push to main
       4. Tests (npm test)
       5. Secrets scan (Trivy)
   -> CD (self-hosted runner on Mac Mini, ~2 min):
-      6. Native ARM64 Docker build
-      7. Trivy image scan (CVEs)
+      6. Native ARM64 Docker build, tagged with the commit
+      7. Trivy image scan (CVEs), then the `latest` tag
       8. Push image to GHCR
       9. Sync project files
       10. docker compose up -d
@@ -70,8 +70,6 @@ jobs:
       node_version: "20"
     permissions:
       contents: read
-      packages: write
-      security-events: write
 ```
 
 Create `.github/workflows/cd.yml`:
@@ -86,17 +84,24 @@ on:
 
 jobs:
   cd:
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    # Only the newest commit on main, so that a slower CI run can't put an older commit back
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha }}
+    concurrency:
+      group: deploy
     uses: dubsclaw/cicd/.github/workflows/cd.yml@main
     with:
       image_name: <app-name>
       deploy_dir: /Users/dubs/.openclaw/workspace/projects/<app-name>
+      # The commit that passed CI
+      commit_sha: ${{ github.event.workflow_run.head_sha }}
     secrets:
       NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
     permissions:
       contents: read
       packages: write
 ```
+
+`@main` follows every change to the shared workflows. To choose when you get them, use a full commit SHA instead.
 
 Replace `<app-name>` with the actual app name. Adjust `deploy_dir` if the app lives elsewhere.
 
@@ -232,6 +237,12 @@ The CI template defaults to Node.js. For Python or other stacks:
 - Set `run_lint: false` and `run_tests: false` in the caller workflow
 - Add language-specific lint/test steps before the reusable workflow call
 - The Docker build, scan, and push steps work for any Dockerfile
+
+## Changing the Shared Workflows
+
+Apps that use `@main` get a change as soon as it is merged, so keep existing inputs and their defaults working.
+Pin every action to a full commit SHA, with the version in a comment. Dependabot keeps them current.
+Run the tests with `node --test tests/*.test.js`.
 
 ## Key Files
 
