@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: "./Dockerfile"
+      commit_sha:
+        description: "Full SHA of the commit to build and deploy, normally the one that passed CI. Defaults to the newest commit on main when the run started."
+        required: false
+        type: string
+        default: ""
       notify_format:
         description: "Webhook payload format: discord, slack, or teams"
         required: false
@@ -34,14 +39,35 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/${{ inputs.image_name }}
+  DEPLOY_COMMIT: ${{ inputs.commit_sha || github.sha }}
+
+permissions: {}
 
 jobs:
   build-and-deploy:
     name: Build & Deploy
     runs-on: self-hosted
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      commit_message: ${{ steps.commit.outputs.message }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit_sha }} # empty means the commit of the run
+          persist-credentials: false
+
+      - name: Check the commit
+        id: commit
+        run: |
+          # A branch or a short SHA could stand for something else by now
+          if ! [[ "$DEPLOY_COMMIT" =~ ^[0-9a-f]{40}$ ]] || [ "$(git rev-parse HEAD)" != "$DEPLOY_COMMIT" ]; then
+            echo "::error::Not deploying: commit_sha must be the full SHA of a commit, and that commit must be checked out."
+            exit 1
+          fi
+          echo "message=$(git log -1 --format=%s)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker
         run: |
@@ -56,11 +82,10 @@ jobs:
           echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
 
       - name: Build image (native ARM64)
+        env:
+          DOCKERFILE: ${{ inputs.dockerfile }}
         run: |
-          docker --config "$DOCKER_CONFIG" build \
-            -t ${{ env.IMAGE_NAME }}:latest \
-            -t ${{ env.IMAGE_NAME }}:${{ github.sha }} \
-            -f ${{ inputs.dockerfile }} .
+          docker --config "$DOCKER_CONFIG" build -t "$IMAGE_NAME:$DEPLOY_COMMIT" -f "$DOCKERFILE" .
 
       - name: Scan image with Trivy
         run: |
@@ -71,7 +96,12 @@ jobs:
             --ignore-unfixed \
             --ignorefile .trivyignore \
             --exit-code 1 \
-            ${{ env.IMAGE_NAME }}:latest
+            "$IMAGE_NAME:$DEPLOY_COMMIT"
+
+      # Not earlier: a plain "docker compose up" on the Mac would use a rejected image
+      - name: Tag the scanned image as latest
+        run: |
+          docker tag "$IMAGE_NAME:$DEPLOY_COMMIT" "$IMAGE_NAME:latest"
 
       - name: Push image to GHCR
         run: |
@@ -107,6 +137,7 @@ jobs:
     name: Deploy Notification
     runs-on: ubuntu-latest
     needs: build-and-deploy
+    permissions: {}
     if: always() && (needs.build-and-deploy.result == 'success' || needs.build-and-deploy.result == 'failure')
     steps:
       - name: Send deploy notification
@@ -114,7 +145,8 @@ jobs:
           WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
           FORMAT: ${{ inputs.notify_format }}
           APP_NAME: ${{ inputs.image_name }}
-          SHA: ${{ github.sha }}
+          SHA: ${{ inputs.commit_sha || github.sha }}
+          COMMIT_MSG: ${{ needs.build-and-deploy.outputs.commit_message }}
           ACTOR: ${{ github.actor }}
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -126,7 +158,8 @@ jobs:
           fi
 
           SHORT_SHA="${SHA:0:7}"
-          COMMIT_MSG=$(git log --format=%s -n 1 "$SHA" 2>/dev/null || echo "Deploy")
+          COMMIT_MSG="${COMMIT_MSG:-Deploy}" # empty when the deploy stopped before the checkout
+          COMMIT_URL="https://github.com/${REPO}/commit/${SHA}"
           TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
           if [ "$DEPLOY_RESULT" = "success" ]; then
@@ -140,7 +173,7 @@ jobs:
           if [ "$FORMAT" = "discord" ]; then
             PAYLOAD=$(jq -n \
               --arg title "$TITLE" \
-              --arg desc "**${COMMIT_MSG}**\n\nCommit: [\`${SHORT_SHA}\`](https://github.com/${REPO}/commit/${SHA})\nBy: ${ACTOR}\n[View run](${RUN_URL})" \
+              --arg desc "**${COMMIT_MSG}**"$'\n\n'"Commit: [\`${SHORT_SHA}\`](${COMMIT_URL})"$'\n'"By: ${ACTOR}"$'\n'"[View run](${RUN_URL})" \
               --arg ts "$TIMESTAMP" \
               --argjson color "$COLOR" \
               '{embeds: [{title: $title, description: $desc, color: $color, timestamp: $ts}]}')
@@ -152,9 +185,11 @@ jobs:
               EMOJI=":x:"
               VERB="Deploy failed"
             fi
+            # Slack reads these three as markup, such as a mention of everyone
+            COMMIT_MSG=$(printf '%s' "$COMMIT_MSG" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
             PAYLOAD=$(jq -n \
               --arg text "${EMOJI} ${VERB} *${APP_NAME}* (\`${SHORT_SHA}\`): ${COMMIT_MSG}" \
-              --arg body "${EMOJI} *${VERB}: ${APP_NAME}*\n>${COMMIT_MSG}\n\nCommit: <https://github.com/${REPO}/commit/${SHA}|\`${SHORT_SHA}\`> by ${ACTOR}\n<${RUN_URL}|View run>" \
+              --arg body "${EMOJI} *${VERB}: ${APP_NAME}*"$'\n'">${COMMIT_MSG}"$'\n\n'"Commit: <${COMMIT_URL}|\`${SHORT_SHA}\`> by ${ACTOR}"$'\n'"<${RUN_URL}|View run>" \
               '{text: $text, blocks: [{type: "section", text: {type: "mrkdwn", text: $body}}]}')
           elif [ "$FORMAT" = "teams" ]; then
             PAYLOAD=$(jq -n \
