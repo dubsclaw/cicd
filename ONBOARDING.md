@@ -84,12 +84,15 @@ on:
 
 jobs:
   cd:
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    # Only the newest commit on main, so that a slower CI run can't put an older commit back
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha }}
+    concurrency:
+      group: deploy
     uses: dubsclaw/cicd/.github/workflows/cd.yml@main
     with:
       image_name: <app-name>
       deploy_dir: /Users/dubs/.openclaw/workspace/projects/<app-name>
-      # The commit that passed CI. Without this, CD builds whatever is newest on main.
+      # The commit that passed CI
       commit_sha: ${{ github.event.workflow_run.head_sha }}
     secrets:
       NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}

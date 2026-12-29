@@ -79,6 +79,23 @@ test('only the requested commit is built', () => {
   for (const commit of [SHA, 'main', head.slice(0, 7), '']) assert.notEqual(run('cd.yml', 'Check the commit', { DEPLOY_COMMIT: commit }), 0, commit);
 });
 
+test('the requested commit reaches every step and the message', () => {
+  const cd = read('cd.yml');
+  for (const line of [
+    'DEPLOY_COMMIT: ${{ inputs.commit_sha || github.sha }}',
+    'ref: ${{ inputs.commit_sha }}',
+    'SHA: ${{ inputs.commit_sha || github.sha }}',
+    'commit_message: ${{ steps.commit.outputs.message }}',
+    'COMMIT_MSG: ${{ needs.build-and-deploy.outputs.commit_message }}',
+  ]) assert.ok(cd.includes(` ${line}`), line);
+});
+
+test('no installer runs after the registry login', () => {
+  const cd = read('cd.yml');
+  assert.ok(cd.indexOf('brew install') < cd.indexOf('- name: Set up Docker'));
+  assert.equal(cd.split('brew install').length, 2);
+});
+
 /** The payload of a notification. */
 function notify(env) {
   const status = run('cd.yml', 'Send deploy notification', {

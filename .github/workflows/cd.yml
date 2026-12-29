@@ -69,6 +69,10 @@ jobs:
           fi
           echo "message=$(git log -1 --format=%s)" >> "$GITHUB_OUTPUT"
 
+      # Before the registry login below, so that an installer can't read it
+      - name: Install Trivy
+        run: which trivy >/dev/null 2>&1 || brew install aquasecurity/trivy/trivy
+
       - name: Set up Docker
         run: |
           # Detect OrbStack Docker socket
@@ -89,8 +93,6 @@ jobs:
 
       - name: Scan image with Trivy
         run: |
-          # Install/update Trivy
-          which trivy >/dev/null 2>&1 || brew install aquasecurity/trivy/trivy
           trivy image \
             --severity CRITICAL \
             --ignore-unfixed \
